@@ -1,0 +1,35 @@
+name: Install / Bundle Failure
+description: Report a deterministic CLI, installer, or .app bundle failure
+title: "[Bug]: <Failure Taxonomy / Summary>"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Run `repack-mac doctor --json`, `repack-mac inspect-inno --json`, and `repack-mac redact-log` before pasting logs. Never attach unredacted local paths containing usernames or copyrighted assets.
+  - type: dropdown
+    id: taxonomy
+    attributes:
+      label: Failure Taxonomy Code
+      options:
+        - "ERR_HOST_PREREQ (2)"
+        - "ERR_INPUT_UNTRUSTED (3)"
+        - "ERR_INNO_LOG_FAILURE (4)"
+        - "ERR_HASH_MISMATCH (5)"
+        - "ERR_BUNDLE_PLIST (6)"
+        - "ERR_MACOS_POLICY (7)"
+    validations:
+      required: true
+  - type: textarea
+    id: cli_output
+    attributes:
+      label: Redacted CLI JSON Output
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Reproduction Steps & Observations
+    validations:
+      required: true

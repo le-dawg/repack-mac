@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run unit & CLI fixture tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Verify CLI help & skill layout
+        run: |
+          python3 -m tools.repack_mac.cli --help
+          python3 skills/repack-mac/scripts/repack_mac/cli.py --help
+          test -f skills/repack-mac/SKILL.md
+          test -f compat/matrix.csv
+          test -f SECURITY.md

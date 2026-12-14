@@ -1,0 +1,2 @@
+2026-11-25 16:25:01.000   Running wine64 for /Users/alice/Downloads/Media/Game/setup.exe
+2026-11-25 16:25:02.000   WINEPREFIX=C:\users\alice\AppData\Local\Temp\is-1234.tmp

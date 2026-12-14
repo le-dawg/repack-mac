@@ -1,32 +1,47 @@
-# Native `.app` Bundle & macOS Screen Time Integration
+# Native `.app` Bundle & Optional `--enable-screentime` Module
 
-Reference for wrapping a Wine/GPTK game so macOS `LaunchServices`, `WindowServer`, `Biome` (`App.InFocus`), and `ScreenTimeAgent` attribute foreground usage and enforce App Limits natively.
+Reference for wrapping a Wine/GPTK game into `/Applications/<Game>.app` with accurate WindowServer / LaunchServices attribution, plus the optional `--enable-screentime` enforcement module and macOS Tahoe (`26.x`) trust constraints.
 
-## 1. Bundle Layout (`/Applications/<Game>.app`)
+## 1. Core Native `.app` Bundle Layout (`/Applications/<Game>.app`)
 
 ```text
 /Applications/<Game>.app/
 └── Contents/
     ├── Info.plist
     ├── MacOS/
-    │   ├── <Game>              # Universal (x86_64 + arm64) Cocoa host binary
-    │   ├── wine64              # Copied from GPTK wine/bin/
-    │   ├── wine64-preloader    # Copied from GPTK wine/bin/
-    │   └── wineserver          # Copied from GPTK wine/bin/
+    │   ├── <Game>              # Universal (x86_64 + arm64) Cocoa posix_spawn host
+    │   ├── wine64              # Standalone Mach-O copy from GPTK (NEVER symlink) + patched __info_plist
+    │   ├── wine64-preloader    # Standalone Mach-O copy from GPTK (NEVER symlink) + patched __info_plist
+    │   └── wineserver          # Standalone Mach-O copy from GPTK (NEVER symlink)
     ├── Resources/
     │   └── AppIcon.icns
     └── share/
-        └── wine/               # Copied from GPTK wine/share/wine/ (fonts/, nls/, wine.inf)
+        └── wine/               # Copied from GPTK wine/share/wine/ (fonts/, nls/l_intl.nls, wine.inf)
 ```
 
-### Why Wine Binaries Must Live in `Contents/MacOS/`
-- `UsageTrackingAgent` (`bundleRecordForAuditToken:error:` -> `containingBundleRecord`) and `LaunchServices` (`_LSApplicationCheckIn`) resolve the owning bundle of an `NSWindow` from the executable path of the `wine64-preloader` process that creates it.
-- If `wine64-preloader` lives inside `Game Porting Toolkit.app`, foreground focus is attributed to `org.winehq.wine-devel.wine` (or an unbundled UNIX process) instead of your game's `CFBundleIdentifier`.
-- Placing `wine64`, `wine64-preloader`, and `wineserver` directly inside `/Applications/<Game>.app/Contents/MacOS/` while pointing `WINEDLLPATH` and `DYLD_FALLBACK_LIBRARY_PATH` at the external GPTK `lib/` directory guarantees `containingBundleRecord` resolves to your game's bundle ID.
+### Critical Bundle Invariants
+1. **Never symlink `Contents/MacOS/{wine64,wine64-preloader,wineserver}`:** Symlinks resolve LaunchServices birth identity back to `Game Porting Toolkit.app` (`org.winehq.wine-devel.wine`) and fail strict deep signing. Copy real Mach-O binaries.
+2. **Mandatory `Contents/share/wine/nls/l_intl.nls`:** `wineserver` resolves `../share/wine/nls/` relative to its own executable path; without `l_intl.nls`, `wineserver` aborts in `0.12s` (`wineserver: failed to load l_intl.nls`).
+3. **Mandatory 1,071-Byte `__TEXT,__info_plist` Patch (`repack-mac patch-wine-plist`):**
+   - GPTK's `wine64` (offset `7037..8108`) and `wine64-preloader` (offset `6544..7615`) embed a 1,071-byte CrossOver `__TEXT,__info_plist` declaring `CFBundleIdentifier = com.codeweavers.CrossOver.wineloader` and `LSUIElement = 1`.
+   - Patch in-place (preserving exact 1,071-byte XML length):
+     - Replace `com.codeweavers.CrossOver.wineloader` with `<bundle_id>` padded inside `<!-- CrossOver Hack 10913 ... -->`.
+     - Replace `<key>LSUIElement</key>\n    <string>1</string>` with `<!-- LSUIElement removed for Screen Time  -->`.
+     - **Keep `<key>CFBundleName</key>\n    <string>CrossOver-Hosted Application</string><!-- CrossOver Hack 10913 -->` untouched** so `wine64` `_main` preserves `WINE_4GB_RESERVE`.
+4. **Inside-Out Code Signing Order:**
+   ```bash
+   xattr -cr "/Applications/<Game>.app"
+   codesign --force --sign - "/Applications/<Game>.app/Contents/MacOS/wine64"
+   codesign --force --sign - "/Applications/<Game>.app/Contents/MacOS/wine64-preloader"
+   codesign --force --sign - "/Applications/<Game>.app/Contents/MacOS/wineserver"
+   codesign --force --sign - "/Applications/<Game>.app/Contents/MacOS/<Game>"
+   codesign --force --sign - "/Applications/<Game>.app"
+   codesign --verify --deep --strict -v "/Applications/<Game>.app"
+   ```
 
-## 2. Cocoa Host Environment Variables
+## 2. Cocoa `posix_spawn` Host Environment & State Machine
 
-In the universal Cocoa host (`posix_spawn` on `Contents/MacOS/wine64`):
+Essential Wine environment exports in the universal (`arm64` + `x86_64`) Cocoa host (`clang -arch arm64 -arch x86_64 -fobjc-arc -framework Cocoa`):
 
 ```objc
 env[@"WINEPREFIX"] = winePrefixPath;
@@ -42,25 +57,35 @@ env[@"DYLD_FALLBACK_LIBRARY_PATH"] = [NSString stringWithFormat:@"%@:%@:/usr/lib
     [gptkWine stringByAppendingPathComponent:@"lib/external"]];
 ```
 
-### Optional Screen Time Lockout Enforcement
-- Observe `_lockoutEngaged` via KVO in the Cocoa host delegate.
-- When engaged, gracefully terminate prefix-scoped Wine processes (`SIGTERM` -> `wineserver -k` -> `SIGKILL` to prefix-scoped `pgid`), and yield launcher focus when already running.
+- Strip `-psn_*` LaunchServices args before forwarding arguments to the Windows `.exe`.
+- Set working directory via `posix_spawn_file_actions_addchdir_np` (with `posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP)` so Wine lives in its own process group).
 
-## 3. Lifting Out of `DH1009` & Triggering `ScreenTimeAgent` Sync
+---
 
-1. **`Info.plist` Keys**:
-   - `<key>LSApplicationCategoryType</key><string>public.app-category.games</string>` (or `public.app-category.action-games` — `CategoriesService.xpc` reads `_kCFURLApplicationCategoriesKey` and maps all game UTIs to `DH1001` `CTCategoryIdentifierGames` instead of `DH1009` `CTCategoryIdentifierOther`).
-   - `<key>NSDownloadsFolderUsageDescription</key>` if the game data lives under `~/Downloads`.
-2. **Sign, Register & Flush Cache**:
-   ```bash
-   codesign --force --deep --sign - "/Applications/<Game>.app"
-   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/<Game>.app"
-   ```
-   Post `"CTCategoriesDidChangeNotification"` via `NSDistributedNotificationCenter.defaultCenter` to flush in-memory `CTCategories` caches.
-3. **Sync Without Disabling SIP or Rebooting**:
-   - `killall` / `launchctl kickstart` on `ScreenTimeAgent` is blocked under SIP (`Operation not permitted`).
-   - Once `App.InFocus` records foreground focus for your bundle ID, `ScreenTimeAgent` detects usage without an `STInstalledApp` row, posts `AppMonitorUsageUpdatedNotification`, and schedules `STPersistLocalAppsOperation`. (Toggling Screen Time off/on also triggers `didEnableScreenTime:` -> `startupScreenTime:` -> `STPersistLocalAppsOperation`.)
-4. **Verify**:
-   ```bash
-   /System/Library/PrivateFrameworks/ScreenTimeCore.framework/screentimediagnose inspect --verbose
-   ```
+## 3. Optional `--enable-screentime` Module (macOS Tahoe `26.x`)
+
+Use this section **only** when Screen Time App Limits attribution and lockout enforcement are explicitly requested.
+
+### Cocoa Host Lockout State Machine
+1. Initialize `NSApplicationActivationPolicyRegular` and create a real titled `NSWindow` so `AppKit(LockoutUI)` can attach `STBlockingRemoteViewController` when `SLSScreenTimeSuppressWindows` fires.
+2. Observe `[NSApplication sharedApplication]` key path `@"_lockoutEngaged"` via KVO (`NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew`), wrapped in `@try`/`@catch`.
+3. **600 ms Startup Gate:** Wait `600 ms` after `applicationDidFinishLaunching:` before spawning Wine so initial `_lockoutEngaged` arrives first.
+4. **Window Yield / Restore:** Order the launcher window out `~800 ms` after spawning Wine while unlocked; restore it on lockout or Dock reopen (`applicationShouldHandleReopen:`).
+5. **Mid-Game Lockout (`NO -> YES`) & Unlock Relaunch (`YES -> NO`):** Track `launchGeneration`; on lockout, run `Contents/MacOS/wineserver -k`, send `SIGTERM` to `-winePid` plus prefix-scoped processes verified via `proc_pidinfo` + `sysctl KERN_PROCARGS2` (`WINEPREFIX=<prefix>`), and escalate to `SIGKILL` after `1.0 s`.
+6. **Quit Lifecycle:** Return `NO` from `applicationShouldTerminateAfterLastWindowClosed:` while `wineRunning || lockoutEngaged`, and use `NSTerminateLater` in `applicationShouldTerminate:` to stop the prefix cleanly before exit.
+
+### Category Lifting & macOS Tahoe `USUsageTrust` (`-67050`) Reality
+- Set `<key>LSApplicationCategoryType</key><string>public.app-category.games</string>` (maps `CTCategories` from `DH1009` to `DH1001`) and `<key>NSDownloadsFolderUsageDescription</key>` if game data resides in `~/Downloads`.
+- **Trusted Signing Boundary on macOS 26.x (`USUsageTrust`):**
+  - `UsageTracking.framework` `+[USUsageTrust validateTrustForSecTask:]` rejects **both ad-hoc (`codesign -s -`) and local `Apple Development` signatures** with `errSecCSReqFailed` (`-67050` in `ContextStoreAgent`), tagging `ScreenTime.AppUsage` as `isUsageTrusted=NO`.
+  - A **Developer ID Application** (`field.1.2.840.113635.100.6.1.13`) or App Store signature is required for trusted usage attribution and automatic `AppMonitorUsageUpdatedNotification` -> `STPersistLocalAppsOperation` discovery.
+- **SIP & XPC Boundaries:**
+  - `launchctl kickstart -k gui/$UID/com.apple.ScreenTimeAgent` fails under SIP (`rc=150`).
+  - Unentitled XPC to `com.apple.ScreenTimeAgent.*` is rejected (`com.apple.private.screen-time` required).
+  - `notifyutil -p com.apple.language.changed` triggers `exit_when_clean`, which stalls if `STRollupUsageOperation` `os_transaction` objects remain open.
+  - `lsregister -f` and `cp` do **not** emit `LSApplicationWorkspace` `applicationsDidInstall:`.
+
+### Verification Recipes (Replace `STUsageDetailItem`-Only Checks)
+- **Fast LaunchServices Check (~2s vs ~90s):** `lsregister -dump Bundle` (verify single foreground entry, no stale duplicates; unregister with `lsregister -u` and `lsregister -gc` fallback — never `-kill -r`).
+- **Usage Trust Check:** `/usr/bin/log show --last 10m --predicate 'process == "ContextStoreAgent"'` — confirm absence of `-67050`.
+- **Persistence & Picker Check:** Verify `STPersistLocalAppsOperation` (`Persisting app: <bundle_id>`) in `/usr/bin/log` and inspect System Settings -> Screen Time -> App Limits `AXOutline` via `AXUIElement` (using `Chess` as positive control; note `STUsageDetailItem` resolves in-memory even when `STInstalledApp` has 0 rows).

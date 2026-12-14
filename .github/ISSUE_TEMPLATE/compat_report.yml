@@ -1,0 +1,47 @@
+name: Compatibility Report
+description: Report a tested Windows repack configuration on Apple Silicon macOS
+title: "[Compat]: <Game Title> (<Repacker>)"
+labels: ["compat-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Submit reproducible compatibility data for `compat/matrix.csv`.
+        **Clean-room policy:** Do not include warez URLs, magnets, torrents, or copyrighted game files. Run `repack-mac redact-log` before pasting any log.
+  - type: input
+    id: game_title
+    attributes:
+      label: Game Title & Repack Variant
+      placeholder: "e.g., Warhammer 40,000 - Boltgun (FitGirl Repack)"
+    validations:
+      required: true
+  - type: input
+    id: macos_hw
+    attributes:
+      label: macOS Version & Apple Silicon Chip
+      placeholder: "e.g., macOS 26.6.2 (Tahoe), M3 Pro"
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Runtime Engine
+      options:
+        - "Gcenx GPTK 3.0-3 (Wine 7.7 + D3DMetal)"
+        - "Other (describe below)"
+    validations:
+      required: true
+  - type: input
+    id: flags
+    attributes:
+      label: Required Flags / Retries
+      placeholder: "e.g., /COMPONENTS=text, ram2g=False, avx=False, launch=-dx11"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor_json
+    attributes:
+      label: Redacted `repack-mac doctor --json` Output
+      render: json
+    validations:
+      required: true

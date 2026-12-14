@@ -1,0 +1,2 @@
+game_title,repacker,macos_version,chip,engine,installer_components,retry_profile,launch_args,screentime_mode,status,notes
+"Warhammer 40,000 - Boltgun",FitGirl,26.6.2 (Tahoe),Apple Silicon (arm64 + Rosetta 2),Gcenx GPTK 3.0-3 (Wine 7.7 + D3DMetal),/COMPONENTS=text,"base (ram2g=false, avx=false)",-dx11,optional --enable-screentime (ad-hoc hits USUsageTrust -67050; Developer ID required for trusted usage),verified,"Passes 6-point verification + MD5 check; wine64/preloader __TEXT/__info_plist 1071-byte patch verified; l_intl.nls required by wineserver"

@@ -2,69 +2,63 @@
 
 # repack-mac
 
-**Install, hash-verify, and run Windows game repacks on Apple Silicon macOS — zero Wine-Staging crashes, full MD5 checks, native `.app` wrapper, and working Screen Time / WindowServer attribution.**
+**Apple Silicon macOS compatibility-layer operations for Windows repacks — deterministic Python CLI verification, zero Wine-Staging crashes, native `.app` packaging, and optional `--enable-screentime` enforcement.**
 
+[![CI](https://github.com/le-dawg/repack-mac/actions/workflows/ci.yml/badge.svg)](https://github.com/le-dawg/repack-mac/actions/workflows/ci.yml)
 [![skills.sh](https://img.shields.io/badge/skills.sh-le--dawg%2Frepack--mac-111111?style=for-the-badge)](https://skills.sh)
 [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2B%20Rosetta%202-000000?style=for-the-badge&logo=apple)](https://github.com/le-dawg/repack-mac)
 [![Engine](https://img.shields.io/badge/Engine-GPTK%203.0--3%20%2B%20D3DMetal-0A7ACA?style=for-the-badge)](https://github.com/Gcenx/game-porting-toolkit)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f?style=for-the-badge)](./LICENSE)
 
-[For Humans](#for-humans) • [For Agents](#for-agents) • [Quick Install](#quick-install) • [Why Repacks Break](#why-repacks-break-on-apple-silicon) • [WINEDLLOVERRIDES Matrix](#winedlloverrides-lifecycle-matrix) • [How It Works](#how-it-works)
+[CLI Tooling](#deterministic-cli-tooling) • [Quick Install](#quick-install) • [Why Repacks Break](#why-repacks-break-on-apple-silicon) • [How It Works](#how-it-works) • [Compatibility Corpus](#compatibility-corpus) • [Security](./SECURITY.md)
 
 </div>
 
 ---
 
-Running FitGirl, DODI, and Inno Setup Windows repacks on Apple Silicon normally turns into a graveyard of 10-millisecond crashes, stuck `QuickSFV.exe` windows, false-positive Inno log errors, and unattributed `wine64-preloader` processes that macOS treats as invisible UNIX binaries.
+Running FitGirl, DODI, and Inno Setup Windows repacks on Apple Silicon normally turns into a graveyard of 10-millisecond crashes, stuck `QuickSFV.exe` windows, UTF-16 Inno log false positives, symlink-escape hazards, and unattributed `wine64-preloader` processes.
 
-`repack-mac` gives your coding agent the exact battle-tested playbook—proven end-to-end on Apple Silicon (`macOS Tahoe` / `GPTK 3.0-3`)—to unpack repacks cleanly inside a self-contained `_mac/` folder, verify every MD5 hash natively, and wrap the game into `/Applications/<Game>.app`.
+`repack-mac` pairs a three-stage [Agent Skill](./skills/repack-mac/SKILL.md) with tested, zero-dependency Python CLI utilities (`tools/repack_mac/cli.py` and `skills/repack-mac/scripts/repack_mac/cli.py`) emitting versioned JSON contracts (`schema_version: "1.0"`) and an explicit `0 / 2–7` exit-code ladder.
 
-> **Clean-room tooling only:** This repository contains zero copyrighted game files, binaries, or warez links. You bring your own local installer/repack files.
+> **Clean-room tooling only:** Zero copyrighted game files, binaries, or warez links are included. See [SECURITY.md](./SECURITY.md) for the untrusted-installer threat model.
+
+---
+
+## Deterministic CLI Tooling
+
+Every subcommand runs offline with Python 3.10+ (stdlib only) and supports `--json`:
+
+```bash
+# From repo root (or invoke skills/repack-mac/scripts/repack_mac/cli.py directly)
+python3 -m tools.repack_mac.cli doctor --min-free-gib 16 --json
+python3 -m tools.repack_mac.cli inspect-inno _mac/logs/inno-gptk.log --json
+python3 -m tools.repack_mac.cli patch-cls _mac/prefix/drive_c/users/crossover/Temp/is-123.tmp/CLS.ini --json
+python3 -m tools.repack_mac.cli verify-md5 Game/_Redist/fitgirl.md5 Game --json
+python3 -m tools.repack_mac.cli patch-wine-plist "/Applications/<Game>.app/Contents/MacOS/wine64" --bundle-id com.example.game --json
+python3 -m tools.repack_mac.cli threat-check "<repack_root>" --json
+python3 -m tools.repack_mac.cli redact-log _mac/logs/inno-gptk.log --out /tmp/redacted.log --json
+python3 -m tools.repack_mac.cli uninstall-plan "<repack_root>" --app-bundle "/Applications/<Game>.app" --bundle-id com.example.game --json
+```
+
+Run the automated fixture suite locally:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 ---
 
 ## Why Repacks Break on Apple Silicon
 
-| Failure Mode | What Normally Happens | How `repack-mac` Solves It |
+| Failure Mode | Root Cause | How `repack-mac` Solves It |
 | :--- | :--- | :--- |
-| **32-bit Installer Chiptune Crash** | `setup.exe` aborts ~10 ms after start (`ntdll.so` `virtual.c:1032 alloc_pages_vprot` 8 TiB VA ceiling from 32-bit `BASS.dll`) | Scopes `winecoreaudio.drv=;dsound=;mmdevapi=` **only** to `setup.exe`, keeping full audio enabled for 64-bit gameplay |
-| **Wine-Staging 11.x WoW64 Crash** | `wine-staging-11.x` PE-WoW64 hits `virtual_setup_exception` (`c00000fd` stack overflow in `wintb.dll` / `botva2.dll`) | Pins **Gcenx GPTK 3.0-3** (`wine64` 7.7 + D3DMetal) as the primary engine for both unpacking and play |
-| **`winebrowser.exe=d` False Error** | Disabling `winebrowser.exe` makes `[Run]` `ShellExec` `http://...` fail with `code 126` and write `Exception message:` to the Inno log | Keeps `winebrowser.exe` active, points `HKCU\Software\Wine\WineBrowser\Browsers` to `/usr/bin/true`, and ignores URL `[Run]` lines |
-| **`QuickSFV.exe` Silent Hang** | Inno `[Run]` launches QuickSFV's GUI even under `/VERYSILENT` (`roSkipIfSilent` missing) and hangs forever | Kills `QuickSFV.exe` automatically and runs a native Python MD5 check against `_Redist/*.md5` |
-| **FreeArc OOM During Unpack** | `srep`, `lollypop2`, or `magic` blows past Rosetta/Wine memory limits mid-unpack | Live-polls `drive_c/users/**/is-*.tmp/CLS.ini` and caps `Memory`/`MaxMemoryUsage` in-place (+ `ROSETTA_ADVERTISE_AVX=1` retry) |
-| **Broken `.app` & Screen Time** | `open "Play.command"` attributes the window to Terminal or `org.winehq.wine-devel.wine`; app stuck in `DH1009` | Hosts `wine64`, `wine64-preloader`, `wineserver`, and `share/wine/` inside `<Game>.app` with a Cocoa `posix_spawn` host + `LSApplicationCategoryType` (`DH1001`) |
-
----
-
-## For Humans
-
-Paste either prompt into your coding agent once `repack-mac` is installed:
-
-```text
-Unpack and wrap the Windows repack in ~/Downloads/Media/<GameFolder> using repack-mac.
-Keep everything portable inside _mac/, verify all MD5 hashes, and build /Applications/<Game>.app.
-```
-
-```text
-Debug why setup.exe in <GameFolder> is crashing under Wine/GPTK and fix it using repack-mac.
-```
-
-### Prerequisites
-- **Apple Silicon Mac** (`arm64`) with **Rosetta 2** installed (`softwareupdate --install-rosetta`)
-- **Python 3.10+** (or `uv`) and **Xcode Command Line Tools** (`clang`, `codesign`) if building a native `.app` Cocoa host
-
----
-
-## For Agents
-
-> To install this skill, give your agent this `README.md` and ask it to install `repack-mac`, or use the one-liners below.
-
-`repack-mac` follows the [Agent Skills specification](https://agentskills.io) with three-stage progressive disclosure:
-1. **Discovery**: `skills/repack-mac/SKILL.md` frontmatter (`name`, `description`).
-2. **Activation**: Concise runbook in [`skills/repack-mac/SKILL.md`](./skills/repack-mac/SKILL.md).
-3. **Deep Reference (on demand)**:
-   - [`skills/repack-mac/references/rca-and-wine-matrix.md`](./skills/repack-mac/references/rca-and-wine-matrix.md) — Binary-level RCAs (`virtual.c:1032`, `c00000fd`, `ShellExecuteEx 126`, `CLS.ini` patching).
-   - [`skills/repack-mac/references/macos-bundle-screentime.md`](./skills/repack-mac/references/macos-bundle-screentime.md) — Native `.app` layout, Cocoa `posix_spawn` host env, `CTCategories` (`DH1009` -> `DH1001`), and `ScreenTimeAgent` sync.
+| **32-bit Installer Chiptune Crash** | `setup.exe` aborts ~10 ms after start (`ntdll.so` `virtual.c:1032 alloc_pages_vprot` 8 TiB VA ceiling from 32-bit `BASS.dll`) | Scopes `winecoreaudio.drv=;dsound=;mmdevapi=` **only** to `setup.exe`, preserving full audio for 64-bit play |
+| **Wine-Staging 11.x WoW64 Crash** | `wine-staging-11.x` PE-WoW64 hits `virtual_setup_exception` (`c00000fd` stack overflow) | Pins **Gcenx GPTK 3.0-3** (`wine64` 7.7 + D3DMetal) as primary engine |
+| **`winebrowser.exe=d` & UTF-16 Logs** | Disabling `winebrowser.exe` breaks `[Run]` URLs (`code 126`); UTF-16LE Inno logs confuse naive UTF-8 scanners | Points `HKCU\Software\Wine\WineBrowser\Browsers` to `/usr/bin/true`; `inspect-inno` decodes UTF-16 & filters URL/`host.cmd` noise |
+| **`QuickSFV.exe` Silent Hang** | Inno `[Run]` launches QuickSFV GUI even under `/VERYSILENT` | Kills only `QuickSFV.exe` matching `fitgirl.md5`, then runs `verify-md5` (with traversal & symlink guards) |
+| **FreeArc OOM During Unpack** | `srep`, `lollypop2`, or `magic` exceeds Rosetta/Wine memory limits | Live-patches `CLS.ini` via `patch-cls` and escalates `(base -> ram2g -> AVX+ram2g)` |
+| **Broken `.app` & `wineserver` `0.12s` Abort** | Missing `l_intl.nls` aborts `wineserver`; GPTK `wine64` & `preloader` embed `com.codeweavers.CrossOver.wineloader` + `LSUIElement=1` | Copies `share/wine/`, bans symlinks in `Contents/MacOS/`, patches 1,071-byte `__TEXT,__info_plist` via `patch-wine-plist`, signs inside-out |
+| **Unsafe Teardown & Prefix Symlinks** | `dosdevices/z: -> /` & `users/crossover/* -> ~/...` risk accidental traversal; `tccutil` after `lsregister -u` fails (`-10814`) | `uninstall-plan` enforces `tccutil` -> `lsregister -u` -> Dock `PlistBuddy` + `cfprefsd`/`Dock` -> `find -xdev -type l -delete` -> `rm -rf` retry |
 
 ---
 
@@ -75,73 +69,51 @@ Debug why setup.exe in <GameFolder> is crashing under Wine/GPTK and fix it using
 npx skills add le-dawg/repack-mac -g
 ```
 
-### Option 2: Direct `git clone` per Agent Host
+### Option 2: Idempotent `rsync -a --delete` per Agent Host
 ```bash
 # Antigravity / Gemini CLI
-git clone https://github.com/le-dawg/repack-mac.git /tmp/repack-mac && \
-  cp -R /tmp/repack-mac/skills/repack-mac ~/.gemini/config/skills/repack-mac
+git clone --depth 1 https://github.com/le-dawg/repack-mac.git /tmp/repack-mac && \
+  mkdir -p ~/.gemini/config/skills/repack-mac && \
+  rsync -a --delete /tmp/repack-mac/skills/repack-mac/ ~/.gemini/config/skills/repack-mac/ && \
+  rm -rf /tmp/repack-mac
 
 # Claude Code
-git clone https://github.com/le-dawg/repack-mac.git /tmp/repack-mac && \
-  cp -R /tmp/repack-mac/skills/repack-mac ~/.claude/skills/repack-mac
+git clone --depth 1 https://github.com/le-dawg/repack-mac.git /tmp/repack-mac && \
+  mkdir -p ~/.claude/skills/repack-mac && \
+  rsync -a --delete /tmp/repack-mac/skills/repack-mac/ ~/.claude/skills/repack-mac/ && \
+  rm -rf /tmp/repack-mac
 
 # Universal .agents discovery (Cursor, Codex, Zed, Amp)
-git clone https://github.com/le-dawg/repack-mac.git /tmp/repack-mac && \
-  cp -R /tmp/repack-mac/skills/repack-mac ~/.agents/skills/repack-mac
+git clone --depth 1 https://github.com/le-dawg/repack-mac.git /tmp/repack-mac && \
+  mkdir -p ~/.agents/skills/repack-mac && \
+  rsync -a --delete /tmp/repack-mac/skills/repack-mac/ ~/.agents/skills/repack-mac/ && \
+  rm -rf /tmp/repack-mac
 ```
-
-### Supported Agents
-
-| Agent / IDE | Install Route | Discovery Path |
-| :--- | :--- | :--- |
-| **Claude Code** | `npx skills add` or `cp` | `~/.claude/skills/repack-mac/SKILL.md` |
-| **Gemini CLI / Antigravity** | `npx skills add` or `cp` | `~/.gemini/config/skills/repack-mac/SKILL.md` |
-| **Codex / Cursor / Zed / Amp** | `npx skills add` or `cp` | `~/.agents/skills/repack-mac/SKILL.md` |
-
----
-
-## `WINEDLLOVERRIDES` Lifecycle Matrix
-
-Every Wine call in `repack-mac` uses a strict, mutually exclusive override string for its phase:
-
-| Phase | `WINEDLLOVERRIDES` | `WINEDEBUG` | Purpose |
-| :--- | :--- | :--- | :--- |
-| **1. Prefix Init (`wineboot --init`)** | `mscoree,mshtml=;winemenubuilder.exe=d` | `-all` | Skips Mono/Gecko prompts & desktop shortcut creation |
-| **2. Repack Unpack (`setup.exe`)** | `winecoreaudio.drv=;dsound=;mmdevapi=;winemenubuilder.exe=d` | `fixme-all,err+all` | Prevents 32-bit `BASS.dll` VA crash & captures errors; keeps `winebrowser.exe` alive |
-| **3. Gameplay / `reg` / `wineserver -w`** | `winemenubuilder.exe=d` | `-all` | Full game audio + D3DMetal enabled; shortcut builder disabled |
 
 ---
 
 ## How It Works
 
 ```text
-1. Bootstrap          -> Check arm64 + Rosetta 2, de-quarantine & ad-hoc sign GPTK 3.0-3, init _mac/prefix (win10 + s:/g: drives)
-2. Silent Unpack      -> Inspect setup.exe [Components], neuter WineBrowser -> /usr/bin/true, patch live is-*.tmp/CLS.ini, kill QuickSFV.exe
-3. 6-Point Verify     -> Exit code 0 + Inno success marker + clean log + .exe check + size >= .bin + native Python MD5 check
-4. Native .app Wrap   -> Bundle wine64/preloader/wineserver + share/wine/ in Contents/, launch via universal Cocoa posix_spawn host
-5. macOS Integration  -> LSApplicationCategoryType = public.app-category.games (DH1001), lsregister -f, verify via screentimediagnose
+1. Doctor & Threat Check -> `repack-mac doctor --json` (hw.optional.arm64 + Rosetta 2) & `threat-check`
+2. Bootstrap & Unpack    -> GPTK 3.0-3 + _mac/prefix (win10 + s:/g:), /COMPONENTS=<base>, CLS.ini + AVX retry ladder
+3. Verify                -> `inspect-inno` (UTF-16 + URL/host.cmd filter) + `verify-md5` (traversal-safe)
+4. Native .app Wrap      -> Standalone Mach-O copies + share/wine/ + `patch-wine-plist` (1071B) + inside-out codesign
+5. Optional Screentime   -> `--enable-screentime`: Cocoa _lockoutEngaged KVO (600ms gate); Developer ID (.1.13) required on Tahoe
+6. Clean Uninstall       -> `uninstall-plan`: SaveGames backup -> tccutil -> lsregister -u -> Dock PlistBuddy -> unlink symlinks -> rm -rf
 ```
 
-### Self-Contained Portable Layout
-Everything stays inside the release folder and `/Applications/<Game>.app`—no global `~/.wine` pollution:
-
-```text
-<ReleaseFolder>/
-├── _mac/
-│   ├── prefix/          # Isolated WINEPREFIX
-│   ├── runtime/gptk/    # Gcenx Game Porting Toolkit.app
-│   └── logs/            # inno-*.log & wine-*.log
-├── Game/<Game>/         # Unpacked game files (verified via _Redist/*.md5)
-└── Play <Game>.command  # Portable terminal launcher
-```
+### Deep References (Progressive Disclosure)
+- [`skills/repack-mac/SKILL.md`](./skills/repack-mac/SKILL.md) — Core skill playbook
+- [`skills/repack-mac/references/contracts-and-exit-codes.md`](./skills/repack-mac/references/contracts-and-exit-codes.md) — JSON envelope, exit-code ladder (`0`, `2–7`), and threat checklist
+- [`skills/repack-mac/references/rca-and-wine-matrix.md`](./skills/repack-mac/references/rca-and-wine-matrix.md) — Binary RCAs, retry escalation, and clean-slate teardown
+- [`skills/repack-mac/references/macos-bundle-screentime.md`](./skills/repack-mac/references/macos-bundle-screentime.md) — `.app` bundle internals & optional `--enable-screentime` module (`USUsageTrust -67050` on Tahoe)
 
 ---
 
-## Caveats & Limitations
+## Compatibility Corpus
 
-- **Apple Silicon only**: Requires `arm64` + Rosetta 2 + macOS 13+ (D3DMetal).
-- **No kernel anti-cheat**: Games requiring Windows kernel-mode anti-cheat drivers (e.g., EAC/Vanguard kernel modules) will not run under Wine.
-- **Component flags vary per repack**: Always inspect `setup.exe` `[Components]` before passing `/COMPONENTS=...` (e.g., `/COMPONENTS=text` works for Boltgun, other repacks may name their base component differently).
+Structured compatibility records live in [`compat/matrix.csv`](./compat/matrix.csv). Contributions via [Compatibility Report](./.github/ISSUE_TEMPLATE/compat_report.yml) are welcome (run `repack-mac redact-log` before submitting logs).
 
 ---
 
