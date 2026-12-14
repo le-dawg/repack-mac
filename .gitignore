@@ -5,6 +5,7 @@ __pycache__/
 .ruff_cache/
 _mac/
 *.log
+!tests/fixtures/*.log
 .DS_Store
 .dock-backup.plist
 *.tmp
